@@ -105,7 +105,47 @@ effect ratio per head), and where the patching effect moves outside the circuit.
 
 ## Deviations
 
-*(None yet. Add dated entries here with the reason; never edit the sections above.)*
+*(Add dated entries here with the reason; never edit the sections above.)*
+
+### 2026-11-29: Expected outcomes of the 15 gate checks (`checks.py`, #13), written before the first full run
+
+**Reason:** the gate (outline steps 4 and 5) had no written expectations. Recording them before `checks.py` is first
+run on the full config means a surprise in the gate can't be explained away afterwards. This adds expectations only.
+It changes nothing in H1–H3, the definitions, the thresholds or the sensitivity checks above. The gate only measures
+FP32 and the INT16 null, so no compressed result has been seen, as the rest of this file requires. Numbers marked
+*pilot* come from "What has been seen" above. Where the pilot didn't report a number, only PASS/FAIL is predicted.
+
+**Expected: 15/15 PASS.** Any FAIL stops the sweep. The threshold may only be loosened with a dated entry here
+saying why.
+
+**A. Reproducing the published results on FP32**
+
+| # | Check | Threshold | Expected |
+|---|---|---|---|
+| 1 | Flipped twin differs from the clean prompt only at S2 | exactly 1 token, at S2 | PASS for every prompt (twins are edited token by token) |
+| 2 | One length per template | every prompt of a template ends at the same position | PASS for all 15 templates |
+| 3 | IOI logit diff | 3.0–4.2 (Wang: 3.56) | ≈ 3.57 (pilot) |
+| 4 | IOI accuracy | > 0.9 | ≈ 0.99 (pilot) |
+| 5 | Name movers in the top-3 positive DLA | ≥ 2 of 9.9, 9.6, 10.0 | PASS, top 3 = the 3 name movers (Wang) |
+| 6 | Negative name mover in the bottom-3 DLA | 10.7 or 11.10 | PASS, both expected in the bottom 3 (Wang) |
+| 7 | Faithfulness (circuit alone / full model) | 0.70–1.05 (Wang: ~0.87) | ≈ 0.85–0.89 (pilot 85%, 89% in #31) |
+| 8 | Self-repair: backup name movers' DLA when the 3 name movers are ablated | > 1.5× | PASS (Wang's backup name movers) |
+| 9 | Self-repair: logit-diff drop when the name movers are ablated | < half the name movers' direct effect | PASS: the backups make up part of the loss |
+| 10 | Induction: repeated half vs random first half | > 5 nats easier | PASS by a wide margin: the first half is random tokens (about 10.8 nats if uniform over the vocabulary), the second half is a copy |
+| 11 | Induction circuit patch (clean → corrupted) | > 80% recovered | PASS |
+
+**B. The pipeline invents no drift**
+
+| # | Check | Threshold | Expected |
+|---|---|---|---|
+| 12 | Our HF → TransformerLens load vs `HookedTransformer.from_pretrained("gpt2")` | max \|Δlogit\| < 1e-4 | far below 1e-4 (same weights, same TransformerLens processing) |
+| 13 | Two separately built FP32 models, every measured value | ≤ 1e-6 apart | exactly 0 on CPU (deterministic) |
+| 14 | FP32 vs FP32: normalized metrics and head cosines | = 1 (1e-6 float tolerance) | exactly 1 |
+| 15 | INT16 vs FP32, every summary metric | < 0.5% change | ≪ 0.5% (pilot: 16-bit perplexity 30.81 = FP32 30.81) |
+
+**If the gate fails:** a FAIL in 1–2 or 12–15 means a pipeline bug, and is fixed before anything else. A FAIL in
+3–11 means our measurement doesn't reproduce the published circuit. Either way, nothing is rounded for real results
+until the gate reads 15/15, as the outline's step 4 requires.
 
 ---
 
