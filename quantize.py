@@ -22,14 +22,20 @@ D_HEAD = 64
 LINEARS = ["attn.c_attn", "attn.c_proj", "mlp.c_fc", "mlp.c_proj"]
 
 
-def rtn(w: torch.Tensor, bits: int):
+def rtn(w: torch.Tensor, bits: int, nudge_seed: int = 0):
     """Round each output channel to a symmetric grid of 2^bits - 1 levels. Returns (rounded w, scale).
 
     HF Conv1D weights are [in, out], so a channel is a column: qmax = 2^(bits-1) - 1, scale = max|column| / qmax.
+    nudge_seed != 0 multiplies each channel's scale by a seeded random factor in [1.00, 1.05), so weights near a
+    halfway point can round the other way. The factor only makes steps bigger, so the largest weight stays on the
+    grid. nudge_seed = 0 is the normal rounding.
     """
     qmax = 2 ** (bits - 1) - 1
     # one scale per column; clamp so an all-zero column doesn't divide by zero
     scale = (w.abs().amax(dim=0, keepdim=True) / qmax).clamp(min=1e-12)
+    if nudge_seed:
+        gen = torch.Generator().manual_seed(nudge_seed)
+        scale = scale * (1 + 0.05 * torch.rand(scale.shape, generator=gen, dtype=scale.dtype))
     rounded = (w / scale).round().clamp(-qmax, qmax) * scale
     return rounded, scale
 
@@ -89,9 +95,9 @@ def scope_heads(scope: str, results_dir: str, seed: int):
 CONTROLS = ("rtn", "noise", "signflip")
 
 
-def _perturb(w: torch.Tensor, bits: int, control: str, gen: torch.Generator) -> torch.Tensor:
+def _perturb(w: torch.Tensor, bits: int, control: str, gen: torch.Generator, nudge_seed: int = 0) -> torch.Tensor:
     """The whole matrix after rounding (or its control). Scales always come from the full matrix."""
-    rounded, _ = rtn(w, bits)
+    rounded, _ = rtn(w, bits, nudge_seed)
     if control == "rtn":
         return rounded  # exactly on the grid (w + err can be off by float rounding)
     err = rounded - w
@@ -104,7 +110,7 @@ def _perturb(w: torch.Tensor, bits: int, control: str, gen: torch.Generator) -> 
 
 
 @torch.no_grad()
-def quantize_hf(hf_model, bits, scope="all", control="rtn", results_dir="results", seed=0):
+def quantize_hf(hf_model, bits, scope="all", control="rtn", results_dir="results", seed=0, nudge_seed=0):
     """Return a rounded deep copy of a HF GPT2LMHeadModel. bits=None returns an untouched copy.
 
     control: "rtn" = real rounding; "noise" = Gaussian error with the same per-channel RMS as rounding;
@@ -113,6 +119,9 @@ def quantize_hf(hf_model, bits, scope="all", control="rtn", results_dir="results
     Every matrix is perturbed in full (full-matrix scales; noise and signs drawn for every entry from a generator
     seeded by (seed, layer, linear)), and the scope mask then picks which entries take the new value. So any scope's
     changed entries hold exactly the values scope "all" gives them, whatever the scope or loop order.
+
+    nudge_seed = 0 is the normal rounding; runs 1-4 nudge the grid (see rtn), with a different seed per matrix
+    derived from (nudge_seed, layer, linear).
     """
     if control not in CONTROLS:
         raise ValueError(f"unknown control {control!r}; expected one of {CONTROLS}")
@@ -129,7 +138,8 @@ def quantize_hf(hf_model, bits, scope="all", control="rtn", results_dir="results
                 continue
             w = mod.weight.data
             gen = torch.Generator().manual_seed(seed * 1000 + layer * len(LINEARS) + j)
-            mod.weight.data = torch.where(mask, _perturb(w, bits, control, gen), w)  # weights only; biases stay FP32
+            nudge = nudge_seed * 1000 + layer * len(LINEARS) + j if nudge_seed else 0
+            mod.weight.data = torch.where(mask, _perturb(w, bits, control, gen, nudge), w)  # weights only; biases stay FP32
     return model
 
 
