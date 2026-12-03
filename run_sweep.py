@@ -11,7 +11,9 @@ import csv
 import json
 import os
 import random
+from dataclasses import asdict
 from pathlib import Path
+from time import monotonic
 
 os.environ.setdefault("TQDM_DISABLE", "1")
 
@@ -21,6 +23,8 @@ from transformers import GPT2LMHeadModel, GPT2TokenizerFast
 
 import metrics
 import patching
+from config import from_args
+from quantize import build_model
 from tasks import make_induction, make_ioi
 from circuits import ALL_HEADS, IOI_CIRCUIT, KEEP_POSITION, PREVIOUS_TOKEN_SENSITIVITY_HEAD, heads_of, induction_scores
 from circuits import (load_induction_circuit, save_induction_circuit, save_threshold_sensitivity,  # noqa: E402
@@ -180,7 +184,16 @@ def write_condition(out_dir: Path, meta: dict, summary: dict, prompts: dict, hea
 def conditions(cfg):
     """Yield (name, bits, scope, control): "fp32" first; then for each bits, scope "all" x every control, and every
     other scope with "rtn". Names look like "b4_all_noise", "b4_circuit-ioi_rtn" (":" -> "-")."""
-    raise NotImplementedError
+    yield "fp32", None, "all", "rtn"
+    for bits in cfg.bits:
+        if cfg.previous_token_411_only:
+            scopes = ("circuit:induction", "rest:induction")
+        else:
+            for control in cfg.controls:
+                yield f"b{bits}_all_{control}", bits, "all", control
+            scopes = cfg.scopes
+        for scope in scopes:
+            yield f"b{bits}_{scope.replace(':', '-')}_rtn", bits, scope, "rtn"
 
 
 def main():
@@ -189,7 +202,55 @@ def main():
     3. For each condition not already done: build a fresh model, measure (head_map only for scope "all" + rtn),
        write_condition, print one progress line with ppl / LD / faithfulness / patch / induction and seconds.
     """
-    raise NotImplementedError
+    cfg = from_args("Measure GPT-2 circuits under weight rounding")
+    root = Path(cfg.results_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    config_path = root / "config.json"
+    settings = json.loads(json.dumps(asdict(cfg)))  # JSON represents tuple settings as lists
+    if config_path.exists():
+        previous = json.loads(config_path.read_text())
+        previous.setdefault("previous_token_411_only", False)
+        previous["results_dir"] = cfg.results_dir  # the same directory may be reached by another path
+        if previous != settings:
+            raise ValueError(f"Configuration differs from {config_path}. Choose a separate --results-dir.")
+    elif cfg.previous_token_411_only and (root / "induction_heads.json").exists():
+        raise ValueError("Choose a separate --results-dir for the 4.11 run.")
+    else:
+        temp = config_path.with_suffix(".tmp")
+        temp.write_text(json.dumps(settings, indent=2) + "\n")
+        temp.replace(config_path)
+
+    raw = root / "raw"
+    pending = [row for row in conditions(cfg) if not (raw / row[0] / "summary.json").is_file()]
+    if not pending:
+        print("All settings already finished.")
+        return
+    tokenizer, base, data, ind, windows = setup(cfg)
+    fp = build_model(base, tokenizer, None, cfg=cfg)
+    circuit = induction_circuit(fp, ind, cfg)
+    fp_head_out = None
+    if pending[0][0] != "fp32":
+        # Some settings still need a cosine reference. Rebuild just the FP activations.
+        _, cache = fp.run_with_cache(data.tokens, return_type=None, names_filter=lambda n: n.endswith("hook_z"))
+        fp_head_out = metrics.head_outputs_at(fp, cache, data.pos["end"])
+        del fp, cache
+    for name, bits, scope, control in pending:
+        start = monotonic()
+        if bits is None:
+            model = fp
+            del fp
+        else:
+            model = build_model(base, tokenizer, bits, scope, control, cfg)
+        summary, prompts, heads, output = measure_condition(
+            model, data, ind, windows, circuit, fp_head_out, head_map=scope == "all" and control == "rtn")
+        if bits is None:
+            fp_head_out = output
+        write_condition(raw / name, {"condition": name, "bits": bits, "scope": scope, "control": control},
+                        summary, prompts, heads)
+        print(f"{name}  ppl={summary['ppl']:.2f}  LD={summary['logit_diff']:.3f}  "
+              f"faith={summary['faithfulness']:.3f}  patch={summary['circuit_patch_recovery']:.3f}  "
+              f"induction={summary['induction_lp_second']:.3f}  {monotonic() - start:.1f}s", flush=True)
+        del model, output, prompts, heads
 
 
 if __name__ == "__main__":

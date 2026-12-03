@@ -41,7 +41,12 @@ On Windows, use `.venv/Scripts/python` wherever the commands below say `.venv/bi
 .venv/bin/python analyze.py          # tables + figures -> results/summary.txt, results/figures/
 ```
 
-Add `--quick` to any of the last three for a tiny smoke test (writes to `results_quick/`).
+Run a smoke test with `.venv/bin/python run_sweep.py --quick`. It writes 17 settings to `results_quick/raw/`.
+Repeat the command to resume. The runner skips each setting with a finished `summary.json`.
+
+For the pre-registered copying check, add `--previous-token-411-only`. The runner measures FP32 and the
+`circuit:induction` and `rest:induction` settings with 4.11 as the sole previous-token head. These results go
+to `results_prev411/` (or `results_quick_prev411/` with `--quick`). Use `--results-dir PATH` for another destination.
 
 ## Files, in build order
 
