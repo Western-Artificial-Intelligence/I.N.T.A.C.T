@@ -7,16 +7,22 @@ Raw results go to <results_dir>/raw/<condition>/ (summary.json, prompts.csv, hea
 skipped on rerun, so a crash never costs more than one condition.
 """
 
+import csv
+import json
 import os
+import random
 from pathlib import Path
 
 os.environ.setdefault("TQDM_DISABLE", "1")
 
+import numpy as np
 import torch
+from transformers import GPT2LMHeadModel, GPT2TokenizerFast
 
 import metrics
 import patching
-from circuits import ALL_HEADS, IOI_CIRCUIT, KEEP_POSITION, heads_of, induction_scores
+from tasks import make_induction, make_ioi
+from circuits import ALL_HEADS, IOI_CIRCUIT, KEEP_POSITION, PREVIOUS_TOKEN_SENSITIVITY_HEAD, heads_of, induction_scores
 from circuits import (load_induction_circuit, save_induction_circuit, save_threshold_sensitivity,  # noqa: E402
                       select_induction_circuit, threshold_sensitivity)
 
@@ -24,7 +30,16 @@ from circuits import (load_induction_circuit, save_induction_circuit, save_thres
 def setup(cfg):
     """Seed + deterministic torch + no grad; load GPT-2 tokenizer and HF model; build IOI data, induction data and
     perplexity windows. Returns (tokenizer, base_hf, ioi_data, induction_data, ppl_windows)."""
-    raise NotImplementedError
+    random.seed(cfg.seed)
+    np.random.seed(cfg.seed)
+    torch.manual_seed(cfg.seed)
+    torch.use_deterministic_algorithms(True)
+    torch.set_grad_enabled(False)
+    tokenizer = GPT2TokenizerFast.from_pretrained("gpt2")
+    base = GPT2LMHeadModel.from_pretrained("gpt2").eval()
+    data = make_ioi(tokenizer, cfg.n_ioi_per_template, cfg.seed)
+    ind = make_induction(cfg.n_induction, cfg.induction_half_len, cfg.seed)
+    return tokenizer, base, data, ind, metrics.load_ppl_windows(tokenizer, cfg)
 
 
 def induction_circuit(fp_model, ind, cfg) -> dict:
@@ -37,6 +52,8 @@ def induction_circuit(fp_model, ind, cfg) -> dict:
     if picked_now:
         # first run: pick on the FP model and freeze it to disk
         circuit = select_induction_circuit(fp_model, ind.tokens, cfg)
+        if cfg.previous_token_411_only:
+            circuit["previous token"] = [PREVIOUS_TOKEN_SENSITIVITY_HEAD]
         save_induction_circuit(circuit, cfg.results_dir)
         print(f"induction circuit: picked on FP32 and saved to {heads_file}")
     else:
@@ -142,7 +159,22 @@ def measure_condition(model, data, ind, windows, ind_circuit, fp_head_out=None, 
 def write_condition(out_dir: Path, meta: dict, summary: dict, prompts: dict, heads: dict):
     """Write prompts.csv (task, metric, idx, value), heads.csv (metric, layer, head, value), then summary.json
     (meta + summary). summary.json is written last: its existence is the "this condition is done" marker."""
-    raise NotImplementedError
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / "prompts.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("task", "metric", "idx", "value"))
+        for (task, metric), values in prompts.items():
+            writer.writerows((task, metric, i, value) for i, value in enumerate(values.tolist()))
+    with (out_dir / "heads.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("metric", "layer", "head", "value"))
+        for metric, values in heads.items():
+            for layer, row in enumerate(values.tolist()):
+                writer.writerows((metric, layer, h, value) for h, value in enumerate(row))
+    marker = out_dir / "summary.json"
+    temp = marker.with_suffix(".tmp")
+    temp.write_text(json.dumps({**meta, **summary}, indent=2) + "\n")
+    temp.replace(marker)
 
 
 def conditions(cfg):

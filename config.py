@@ -37,6 +37,7 @@ class Config:
 
     results_dir: str = "results"
     data_dir: str = "data"
+    previous_token_411_only: bool = False
 
 
 QUICK = Config(n_ioi_per_template=2, n_induction=8, ppl_tokens=4096, bits=(8, 4))
@@ -44,4 +45,15 @@ QUICK = Config(n_ioi_per_template=2, n_induction=8, ppl_tokens=4096, bits=(8, 4)
 
 def from_args(description: str) -> Config:
     """Parse --quick (use QUICK, results to results_quick/) and --results-dir. Returns the Config to run with."""
-    raise NotImplementedError
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--quick", action="store_true", help="use the small smoke-test configuration")
+    parser.add_argument("--results-dir", help="override the output directory")
+    parser.add_argument("--previous-token-411-only", action="store_true",
+                        help="rerun just FP32 and the copying circuit/rest scopes with previous-token head 4.11")
+    args = parser.parse_args()
+    cfg = QUICK if args.quick else Config()
+    default_dir = "results_quick" if args.quick else "results"
+    if args.previous_token_411_only:
+        default_dir += "_prev411"
+        cfg = replace(cfg, previous_token_411_only=True, prev_token_score_threshold=0.7)
+    return replace(cfg, results_dir=args.results_dir or default_dir)
