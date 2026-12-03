@@ -67,6 +67,12 @@ def test_quick_and_resume(tmp_path, monkeypatch):
 
         guarded.setattr(sweep, "setup", unexpected_setup)
         sweep.main()
+        # a results folder started before a setting existed still resumes (the setting takes its default)
+        config_file = root / "config.json"
+        saved = json.loads(config_file.read_text())
+        del saved["data_dir"], saved["previous_token_411_only"]
+        config_file.write_text(json.dumps(saved))
+        sweep.main()
 
     monkeypatch.setattr(sys, "argv", ["run_sweep.py", "--quick", "--previous-token-411-only"])
     sweep.main()

@@ -2,6 +2,8 @@
 
     python run_sweep.py            # pilot sweep (~49 conditions)
     python run_sweep.py --quick    # tiny smoke test
+    python run_sweep.py --previous-token-411-only   # sensitivity check: FP32 + the two induction scopes, with
+                                                    # 4.11 as the only previous-token head (results_prev411/)
 
 Raw results go to <results_dir>/raw/<condition>/ (summary.json, prompts.csv, heads.csv). Finished conditions are
 skipped on rerun, so a crash never costs more than one condition.
@@ -23,7 +25,7 @@ from transformers import GPT2LMHeadModel, GPT2TokenizerFast
 
 import metrics
 import patching
-from config import from_args
+from config import Config, from_args
 from quantize import build_model
 from tasks import make_induction, make_ioi
 from circuits import ALL_HEADS, IOI_CIRCUIT, KEEP_POSITION, PREVIOUS_TOKEN_SENSITIVITY_HEAD, heads_of, induction_scores
@@ -208,8 +210,8 @@ def main():
     config_path = root / "config.json"
     settings = json.loads(json.dumps(asdict(cfg)))  # JSON represents tuple settings as lists
     if config_path.exists():
-        previous = json.loads(config_path.read_text())
-        previous.setdefault("previous_token_411_only", False)
+        # A setting added to Config after this folder was started takes its default, so old folders still resume
+        previous = json.loads(json.dumps({**asdict(Config()), **json.loads(config_path.read_text())}))
         previous["results_dir"] = cfg.results_dir  # the same directory may be reached by another path
         if previous != settings:
             raise ValueError(f"Configuration differs from {config_path}. Choose a separate --results-dir.")
