@@ -122,3 +122,41 @@ def test_controls_match_error_size(base_hf):
 
     again = _linears(quantize_hf(base_hf, 4, control="noise"))[k] - w
     assert torch.equal(again, err["noise"])  # seeded: same noise every time
+
+
+def test_nudge_seed_zero_is_normal_rounding(base_hf):
+    """nudge_seed=0 gives exactly the normal rounding."""
+    normal = _linears(quantize_hf(base_hf, 4))
+    for k, w in _linears(quantize_hf(base_hf, 4, nudge_seed=0)).items():
+        assert torch.equal(w, normal[k]), k
+
+
+def test_same_nudge_seed_gives_identical_weights(base_hf):
+    """The same nudge seed gives identical weights; a different one changes them."""
+    a, b = _linears(quantize_hf(base_hf, 4, nudge_seed=1)), _linears(quantize_hf(base_hf, 4, nudge_seed=1))
+    assert all(torch.equal(w, b[k]) for k, w in a.items())
+    assert not all(torch.equal(w, b[k]) for k, w in _linears(quantize_hf(base_hf, 4, nudge_seed=2)).items())
+
+
+@pytest.mark.parametrize("nudge_seed", [1, 2, 3, 4])
+def test_nudged_weights_stay_on_the_grid(base_hf, nudge_seed):
+    """At 4 bits, every nudged weight is an integer multiple of its channel's step, within +-qmax."""
+    qmax = 2 ** (4 - 1) - 1
+    for k, w in _linears(base_hf).items():
+        wq, scale = rtn(w, 4, nudge_seed)
+        levels = wq / scale
+        torch.testing.assert_close(levels, levels.round(), rtol=0, atol=1e-4)
+        assert (levels.abs() <= qmax + 1e-4).all(), k
+
+
+@pytest.mark.parametrize("nudge_seed", [1, 2, 3, 4])
+def test_nudge_grows_average_error_by_at_most_10_percent(base_hf, nudge_seed):
+    """At 4 bits, the mean absolute rounding error over all block linears grows by no more than about 10%."""
+    base = _linears(base_hf)
+
+    def mean_err(model):
+        q = _linears(model)
+        return sum(float((q[k] - w).abs().sum()) for k, w in base.items()) / sum(w.numel() for w in base.values())
+
+    normal, nudged = mean_err(quantize_hf(base_hf, 4)), mean_err(quantize_hf(base_hf, 4, nudge_seed=nudge_seed))
+    assert nudged <= 1.10 * normal
