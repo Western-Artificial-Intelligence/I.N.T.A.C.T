@@ -36,6 +36,8 @@ KEEP_POSITION = {
 }
 
 N_LAYERS, N_HEADS = 12, 12
+# Sole previous-token head in the pre-registered copying sensitivity check (#39).
+PREVIOUS_TOKEN_SENSITIVITY_HEAD = (4, 11)
 ALL_HEADS = [(l, h) for l in range(N_LAYERS) for h in range(N_HEADS)]
 
 
@@ -202,8 +204,10 @@ def save_induction_circuit(circuit: dict, results_dir: str):
     Path(results_dir).mkdir(parents=True, exist_ok=True)
 
     # writes induction heads into the file
-    with open(Path(results_dir) / "induction_heads.json", "w", encoding="utf-8") as file:
-        json.dump(circuit, file)
+    path = Path(results_dir) / "induction_heads.json"
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(circuit), encoding="utf-8")
+    temp.replace(path)
 
 
 def load_induction_circuit(results_dir: str) -> dict:
@@ -226,8 +230,10 @@ def save_threshold_sensitivity(report: dict, results_dir: str):
     # creates folder if it does not exist
     Path(results_dir).mkdir(parents=True, exist_ok=True)
 
-    with open(Path(results_dir) / "induction_thresholds.json", "w", encoding="utf-8") as file:
-        json.dump(report, file, indent=2)
+    path = Path(results_dir) / "induction_thresholds.json"
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    temp.replace(path)
 
 
 def random_heads(n: int, exclude: list, seed: int) -> list:
